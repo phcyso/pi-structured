@@ -1,0 +1,20 @@
+{
+  "name": "booktracker",
+  "version": "1.0.0",
+  "description": "REST API built with Express and TypeScript",
+  "private": true,
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "dev": "tsx --watch server.ts",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}
