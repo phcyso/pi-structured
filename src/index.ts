@@ -136,8 +136,7 @@ export default function (pi: ExtensionAPI) {
       message: {
         customType: "pi-structured-reminder",
         content: [
-          "[PI-STRUCTURED] Use semantic tools: get_symbol, update_symbol, create_symbol, code_map.",
-          "Raw read/edit/write/grep on source files is blocked. typecheck() after changes.",
+          "[PI-STRUCTURED] Semantic tools only — no file access. typecheck() after changes.",
         ].join(" "),
         display: false,
       },

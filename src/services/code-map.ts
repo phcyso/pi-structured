@@ -92,24 +92,8 @@ function extractFirstDocComment(content: string): string | undefined {
 export function formatCodeMap(map: CodeMap, projectDir: string): string {
   const lines: string[] = [];
 
-  // ── CRITICAL: Mode establishment (MUST come first, before symbol listing) ──
-  lines.push("[PI-STRUCTURED MODE ACTIVE]");
-  lines.push("You are in a semantic-code-editing project. The usual file tools are REPLACED:");
-  lines.push("");
-  lines.push("  Instead of:           Use:");
-  lines.push('  ─────────────────────────────────────────────────────');
-  lines.push('  read a source file     get_symbol("name")');
-  lines.push('  edit a source file     update_symbol("name", newBody)');
-  lines.push('  write a new file       create_symbol(name, kind, body, imports?)');
-  lines.push('  grep / search code     find_symbol("query")  or  get_references("name")');
-  lines.push('  manage imports         manage_imports("name", imports[])');
-  lines.push("");
-  lines.push("read/edit/write/grep on source files under src/ WILL FAIL. Do not try them.");
-  lines.push("Do NOT use bash (cat, echo >, mv, rm) to bypass this — it breaks the project.");
-  lines.push("");
-  lines.push("Allowed: bash for npm/tsc/git, read/write for config files (package.json, tsconfig.json).");
-  lines.push("");
-  lines.push("───");
+  // ── Mode establishment ──
+  lines.push("[PI-STRUCTURED] get_symbol/update_symbol/create_symbol only — no raw file access");
   lines.push("");
 
   lines.push(`Project: ${map.projectName}`);
@@ -123,46 +107,38 @@ export function formatCodeMap(map: CodeMap, projectDir: string): string {
     lines.push(`Dependencies: ${depStr}`);
   }
 
-  // Entrypoints
-  if (map.entrypoints.length > 0) {
-    lines.push("");
-    lines.push("Entrypoints:");
-    for (const ep of map.entrypoints) {
-      lines.push(`  ${ep.name}()${ep.docComment ? ` — "${ep.docComment}"` : ""}`);
-    }
-  }
-
-  // Symbols by kind
-  const kindLabels: Record<SymbolKind, string> = {
-    function: "Functions",
-    class: "Classes",
-    interface: "Interfaces",
-    type: "Types",
-    enum: "Enums",
-    const: "Constants",
-  };
-
-  // Build import graph for impact analysis
+  // ── Route Tree (primary navigation) ──
   const importedBy = buildImportGraph(map);
-
-  let totalSymbols = 0;
-  for (const [kind, label] of Object.entries(kindLabels) as [SymbolKind, string][]) {
-    const syms = map.symbols[kind];
-    if (syms.length === 0) continue;
-    totalSymbols += syms.length;
+  const routeTree = buildRouteTree(map);
+  if (routeTree) {
     lines.push("");
-    lines.push(`${label} (${syms.length}):`);
-    for (const sym of syms) {
-      const doc = sym.docComment ? ` — "${sym.docComment}"` : "";
-      const importers = importedBy.get(sym.name);
-      const impact = importers && importers.length > 0
-        ? ` [imported by: ${importers.slice(0, 4).join(", ")}${importers.length > 4 ? ` +${importers.length - 4}` : ""}]`
-        : "";
-      lines.push(`  ${sym.name}${doc}${impact}`);
+    lines.push(routeTree);
+  } else {
+    // Fallback: flat symbol list when no route tree available
+    const kindLabels: Record<SymbolKind, string> = {
+      function: "Functions",
+      class: "Classes",
+      interface: "Interfaces",
+      type: "Types",
+      enum: "Enums",
+      const: "Constants",
+    };
+    for (const [kind, label] of Object.entries(kindLabels) as [SymbolKind, string][]) {
+      const syms = map.symbols[kind];
+      if (syms.length === 0) continue;
+      lines.push("");
+      lines.push(`${label} (${syms.length}):`);
+      for (const sym of syms) {
+        const doc = sym.docComment ? ` — "${sym.docComment}"` : "";
+        const importers = importedBy.get(sym.name);
+        const impact = importers && importers.length > 0
+          ? ` [imported by: ${importers.slice(0, 4).join(", ")}${importers.length > 4 ? ` +${importers.length - 4}` : ""}]`
+          : "";
+        lines.push(`  ${sym.name}${doc}${impact}`);
+      }
     }
+    lines.push("");
   }
-
-  lines.push("");
 
   // Impact warnings
   const highImpact: Array<{ name: string; count: number }> = [];
@@ -236,6 +212,177 @@ function buildImportGraph(map: CodeMap): Map<string, string[]> {
   }
 
   return importedBy;
+}
+
+// ─── Route Tree Builder ─────────────────────────────────────────
+
+interface RouteEntry {
+  method: string;
+  path: string;
+  handlers: string[];
+}
+
+interface DomainGroup {
+  name: string;
+  routes: RouteEntry[];
+}
+
+/** Parse main.ts to build a route tree grouped by domain */
+function buildRouteTree(map: CodeMap): string | null {
+  const mainSym = map.symbols.function.find((s) => s.name === "main");
+  if (!mainSym) return null;
+
+  let source: string;
+  try {
+    source = fs.readFileSync(mainSym.absolutePath, "utf-8");
+  } catch {
+    return null;
+  }
+
+  const allLines = source.split("\n");
+  const domains: DomainGroup[] = [];
+  let currentDomain: string | null = null;
+  let currentRoutes: RouteEntry[] = [];
+
+  for (let i = 0; i < allLines.length; i++) {
+    const line = allLines[i];
+
+    // Section comment: "// ── Books CRUD ──"
+    const sectionMatch = line.match(/^\s*\/\/\s*[─━]+\s*(.+?)\s*[─━]+/);
+    if (sectionMatch) {
+      if (currentDomain && currentRoutes.length > 0) {
+        domains.push({ name: currentDomain, routes: currentRoutes });
+      }
+      currentDomain = sectionMatch[1].trim();
+      currentRoutes = [];
+      continue;
+    }
+
+    // Route registration: app.METHOD("path", ...)
+    const routeMatch = line.match(/app\.(get|post|put|delete|patch)\s*\(\s*["`]([^"`]+)["`]/);
+    if (routeMatch && currentDomain) {
+      const method = routeMatch[1].toUpperCase();
+      const path = routeMatch[2];
+
+      // Check for direct handler reference: app.get("/path", handlerFn)
+      const directMatch = line.match(/app\.\w+\([^,]+,\s*(\w+)\s*\)/);
+      if (directMatch) {
+        const name = directMatch[1];
+        if (name !== "req" && name !== "res" && name !== "_" && name.length > 1) {
+          currentRoutes.push({ method, path, handlers: [name] });
+          continue;
+        }
+      }
+
+      // Inline callback — scan body for function calls
+      const handlers = extractHandlerCallsFromCallback(i, allLines);
+      currentRoutes.push({ method, path, handlers });
+    }
+  }
+
+  // Save last domain
+  if (currentDomain && currentRoutes.length > 0) {
+    domains.push({ name: currentDomain, routes: currentRoutes });
+  }
+
+  // Ungrouped routes
+  if (currentRoutes.length > 0 && !currentDomain) {
+    domains.push({ name: "Routes", routes: currentRoutes });
+  }
+
+  if (domains.length === 0) return null;
+
+  // Merge small adjacent domains (like "Users CRUD" + "User borrowing history")
+  const merged = mergeSmallDomains(domains);
+
+  // Format output
+  const out: string[] = [];
+
+  for (const domain of merged) {
+    out.push(`${domain.name} (${domain.routes.length})`);
+    out.push("─".repeat(Math.min(domain.name.length + 14, 50)));
+
+    for (const route of domain.routes) {
+      const methodPad = " ".repeat(7 - route.method.length);
+      const handlerStr = route.handlers.length > 0
+        ? ` → ${route.handlers.join(", ")}`
+        : "";
+      out.push(`  ${route.method}${methodPad}${route.path}${handlerStr}`);
+    }
+    out.push("");
+  }
+
+  return out.join("\n");
+}
+
+/** Merge domains whose names share a common prefix (e.g. "Users CRUD" + "User borrowing history") */
+function mergeSmallDomains(domains: DomainGroup[]): DomainGroup[] {
+  const result: DomainGroup[] = [];
+  for (const domain of domains) {
+    const prev = result[result.length - 1];
+    if (prev && domain.routes.length <= 2) {
+      const prevWord = prev.name.split(/\s+/)[0].toLowerCase();
+      const thisWord = domain.name.split(/\s+/)[0].toLowerCase();
+      if (prevWord === thisWord || prevWord + "s" === thisWord || prevWord === thisWord + "s") {
+        prev.routes.push(...domain.routes);
+        continue;
+      }
+    }
+    result.push(domain);
+  }
+  return result;
+}
+
+/** Scan lines starting at routeLineIdx for function calls within the callback body */
+function extractHandlerCallsFromCallback(startIdx: number, allLines: string[]): string[] {
+  const calls = new Set<string>();
+  const keywords = new Set(["app", "req", "res", "if", "try", "catch", "return",
+    "new", "throw", "const", "let", "var", "console", "JSON", "Array", "Object",
+    "Map", "Set", "Date", "String", "Number", "Boolean", "Promise", "Error",
+    "crypto", "Math", "parseInt", "parseFloat", "undefined", "null", "true", "false",
+    // Express response methods (noise)
+    "json", "status", "send", "end", "redirect", "render", "set", "type",
+    "cookie", "clearCookie", "attachment", "download", "links", "location",
+    "vary", "append", "format",
+  ]);
+
+  // Find the callback body — scan forward for function calls until we hit the
+  // closing of this route registration ("  });" or similar)
+  let braceDepth = 0;
+  let inCallback = false;
+
+  for (let i = startIdx; i < Math.min(startIdx + 30, allLines.length); i++) {
+    const line = allLines[i];
+    const trimmed = line.trim();
+
+    // Detect entering callback: line with "=> {"
+    if (!inCallback && (trimmed.includes("=> {") || trimmed.includes(") {") || trimmed.endsWith("{"))) {
+      inCallback = true;
+      braceDepth = 1;
+      continue;
+    }
+
+    if (!inCallback) continue;
+
+    // Track brace depth
+    braceDepth += (trimmed.match(/\{/g) || []).length;
+    braceDepth -= (trimmed.match(/\}/g) || []).length;
+
+    // Exit callback when brace depth returns to 0
+    if (braceDepth <= 0) break;
+
+    // Find function calls: word(
+    const funcCalls = trimmed.matchAll(/\b(\w+)\s*\(/g);
+    for (const match of funcCalls) {
+      const name = match[1];
+      if (keywords.has(name)) continue;
+      if (name.length <= 1) continue;
+      if (name[0] === name[0].toUpperCase() && name[0] !== name[0].toLowerCase()) continue; // skip types used as values
+      calls.add(name);
+    }
+  }
+
+  return [...calls].slice(0, 5);
 }
 
 /** Build a compact data model summary from interface/enum/store files */
