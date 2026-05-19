@@ -140,6 +140,17 @@ function formatSymbolOutput(
   parts.push(content.trim());
   parts.push("```");
   parts.push("");
+
+  // Warn on oversized symbols
+  const lineCount = content.trim().split("\n").length;
+  if (lineCount > 150) {
+    parts.push(`⚠️  This symbol is ${lineCount} lines — large symbols are hard to modify atomically.`);
+    parts.push("Consider using create_symbol() to make helper functions, then update_symbol()");
+    parts.push("to delegate work to them. For route files, create registerXxxRoutes(app) functions");
+    parts.push("and call them from here.");
+    parts.push("");
+  }
+
   parts.push("───");
   parts.push('To modify: update_symbol("' + name + '", newBody)');
   parts.push('To find usages: get_references("' + name + '")');
