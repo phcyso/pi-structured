@@ -1,0 +1,20 @@
+{
+  "name": "pi-structured",
+  "version": "0.2.0",
+  "description": "Semantic code editing for pi — replace text tools with LSP-backed symbol-level tools for TypeScript projects",
+  "license": "MIT",
+  "keywords": ["pi-package", "pi-extension", "lsp", "typescript", "semantic-editing", "file-per-symbol"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/user/pi-structured"
+  },
+  "dependencies": {
+    "typescript": "^5.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0"
+  },
+  "pi": {
+    "extensions": ["./src/index.ts"]
+  }
+}
